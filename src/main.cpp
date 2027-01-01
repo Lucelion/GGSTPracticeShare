@@ -1,22 +1,35 @@
 #include <windows.h>
 #include "game/game_memory.h"
+#include "game/battle_engine.h"
 #include "core/config.h"
+#include "core/training_controller.h"
 #include "core/dx11_hook.h"
+#include "vendor/minhook/include/MinHook.h"
 
 static HMODULE g_hModule = NULL;
 
 DWORD WINAPI ModInitThread(LPVOID lpParam) {
     // 1. 설정 로드
     GGST::Config::Load();
+    GGST::GameMemory::WriteLog("=== GGSTPracticeShare starting ===");
 
-    // 2. SteamStub 3.1 복호화 대기 (게임 로딩 중 크래시 방지)
-    // .text RVA 0x1000 == 0xB8 확인
+    // 2. SteamStub 3.1 복호화 대기
     GGST::GameMemory::WaitForDecryption(30000);
 
-    // 3. 게임 메모리 모듈 초기화
+    // 3. 게임 메모리 모듈 & 트레이닝 컨트롤러 초기화
     GGST::GameMemory::Initialize();
+    GGST::TrainingController::Initialize();
 
-    // 4. DX11 Present 후킹 및 ImGui 초기화
+    // 4. MinHook 단일 초기화 (BattleEngine & DX11Hook 공용)
+    MH_STATUS mhStatus = MH_Initialize();
+    if (mhStatus != MH_OK && mhStatus != MH_ERROR_ALREADY_INITIALIZED) {
+        GGST::GameMemory::WriteLog("MH_Initialize failed in ModInitThread");
+    }
+
+    // 5. UpdateBattleInput 후킹 (StriveFrameViewer와 충돌 없음)
+    GGST::BattleEngine::Initialize();
+
+    // 6. DX11 Present 후킹 및 ImGui 초기화
     GGST::DX11Hook::Initialize();
 
     return 0;
@@ -33,6 +46,8 @@ BOOL WINAPI DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserved
 
     case DLL_PROCESS_DETACH:
         if (!lpReserved) {
+            GGST::BattleEngine::Shutdown();
+            GGST::TrainingController::Shutdown();
             GGST::DX11Hook::Shutdown();
         }
         break;
@@ -40,7 +55,7 @@ BOOL WINAPI DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserved
     return TRUE;
 }
 
-// UE4SS C++ Mod 연동 인터페이스 (UE4SS가 main.dll 로드 시 호출하여 RC::CppUserModBase* 반환 기대)
+// UE4SS C++ Mod 연동 인터페이스
 static void __fastcall DummyVirtualMethod(void* /*self*/) {}
 
 static void* s_FallbackVTable[32] = {
@@ -55,7 +70,6 @@ static void* s_FallbackVTable[32] = {
 };
 
 extern "C" __declspec(dllexport) void* start_mod() {
-    // RC::CppUserModBase 크기(0xE8)보다 넉넉한 0x200 바이트 할당 및 0 초기화
     uint8_t* modInstance = new uint8_t[0x200]();
 
     HMODULE hUE4SS = GetModuleHandleW(L"UE4SS.dll");
@@ -69,12 +83,13 @@ extern "C" __declspec(dllexport) void* start_mod() {
         }
     }
 
-    // 폴백: 가상 함수 테이블 포인터를 안전한 No-Op 테이블로 설정
     *reinterpret_cast<void***>(modInstance) = s_FallbackVTable;
     return modInstance;
 }
 
 extern "C" __declspec(dllexport) void uninstall_mod(void* mod) {
+    GGST::BattleEngine::Shutdown();
+    GGST::TrainingController::Shutdown();
     GGST::DX11Hook::Shutdown();
     if (mod) {
         HMODULE hUE4SS = GetModuleHandleW(L"UE4SS.dll");

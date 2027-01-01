@@ -1,7 +1,10 @@
 #include "dx11_hook.h"
 #include "config.h"
+#include "training_controller.h"
 #include "../game/game_memory.h"
+#include "../game/battle_engine.h"
 #include "../ui/ui.h"
+#include "../ui/training_ui.h"
 #include "../vendor/minhook/include/MinHook.h"
 #include "../vendor/imgui/imgui.h"
 #include "../vendor/imgui/backends/imgui_impl_win32.h"
@@ -14,8 +17,8 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg
 namespace GGST {
 
 bool DX11Hook::s_Initialized = false;
-bool DX11Hook::s_ShowMenu = false; // 기본 닫힘 상태 (설정한 단축키 기본 F11 입력 시 토글)
-bool DX11Hook::s_WaitingForHotkey = false;
+bool DX11Hook::s_ShowMenu = false;
+HotkeyTarget DX11Hook::s_WaitingTarget = HotkeyTarget::None;
 HWND DX11Hook::s_Hwnd = nullptr;
 WNDPROC DX11Hook::s_OriginalWndProc = nullptr;
 
@@ -53,16 +56,13 @@ bool DX11Hook::InitD3D11(IDXGISwapChain* pSwapChain) {
 
     CreateRenderTarget(pSwapChain);
 
-    // WndProc 후킹
     s_OriginalWndProc = (WNDPROC)SetWindowLongPtr(s_Hwnd, GWLP_WNDPROC, (LONG_PTR)HookedWndProc);
 
-    // ImGui 초기화
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 
-    // UI 모듈 초기화 (스타일 및 폰트)
     UI::Initialize();
 
     ImGui_ImplWin32_Init(s_Hwnd);
@@ -74,52 +74,90 @@ bool DX11Hook::InitD3D11(IDXGISwapChain* pSwapChain) {
 
 LRESULT CALLBACK DX11Hook::HookedWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
     // 1. 단축키 변경 대기 중인 경우
-    if (s_WaitingForHotkey && (uMsg == WM_KEYDOWN || uMsg == WM_SYSKEYDOWN)) {
+    if (s_WaitingTarget != HotkeyTarget::None && (uMsg == WM_KEYDOWN || uMsg == WM_SYSKEYDOWN)) {
         DWORD vk = (DWORD)wParam;
         if (vk == VK_PROCESSKEY) {
             vk = ImmGetVirtualKey(hWnd);
         }
         if (vk == VK_ESCAPE) {
-            s_WaitingForHotkey = false;
+            s_WaitingTarget = HotkeyTarget::None;
         } else if (vk != 0 && vk != VK_HANGUL && vk != VK_RMENU && vk != VK_MENU) {
-            Config::SetToggleKey(vk);
-            s_WaitingForHotkey = false;
+            Config::SetHotkey(s_WaitingTarget, vk);
+            s_WaitingTarget = HotkeyTarget::None;
         }
-        return 1; // 입력 소비
+        return 1;
     }
 
-    // 2. 오버레이 토글 키 감지
-    if (uMsg == WM_KEYDOWN || uMsg == WM_SYSKEYDOWN) {
+    // 2. 오버레이 토글 키 및 빠른 트레이닝 단축키 감지
+    if ((uMsg == WM_KEYDOWN || uMsg == WM_SYSKEYDOWN) && !(lParam & 0x40000000)) {
         DWORD vk = (wParam == VK_PROCESSKEY) ? ImmGetVirtualKey(hWnd) : (DWORD)wParam;
-        if (vk == Config::GetToggleKey() && !(lParam & 0x40000000)) {
+
+        if (vk == Config::GetToggleKey()) {
             s_ShowMenu = !s_ShowMenu;
             UI::ResetHangulState();
             if (s_ShowMenu) {
-                // OS IME가 키 입력을 가로채서 삼키는 현상을 방지하고 내장 두벌식 오토마타가 직접 처리하도록 설정
                 ImmAssociateContext(hWnd, nullptr);
             }
-            return 1; // 게임에 토글 키 입력 전달 방지
+            return 1;
+        }
+
+        // 텍스트 입력 중이 아닐 때 & 프랙티스 모드일 때만 트레이닝 빠른 단축키 동작
+        bool textInputActive = s_ShowMenu && s_Initialized && ImGui::GetIO().WantTextInput;
+        if (!textInputActive && GameMemory::IsPracticeMode()) {
+            if (vk == Config::GetHotkey(HotkeyTarget::P1Play)) {
+                TrainingController::ToggleP1PlayWith2P();
+                auto snap = TrainingController::GetHudSnapshot();
+                if (snap.p1State == P1ControlState::Playing1P_Control2P) {
+                    UI::ShowToast("1P 재생 + 2P 조작 시작 (슬롯 " + std::to_string(snap.activePlaySlot + 1) + ")", 2.0f);
+                } else {
+                    UI::ShowToast("1P 재생 정지 (녹화된 슬롯이 없거나 정지됨)", 2.0f);
+                }
+                return 1;
+            }
+            if (vk == Config::GetHotkey(HotkeyTarget::P1Record)) {
+                TrainingController::ToggleP1Record();
+                auto snap = TrainingController::GetHudSnapshot();
+                if (snap.p1State == P1ControlState::Recording1P) {
+                    UI::ShowToast("1P 녹화 대기/진행 중 (슬롯 " + std::to_string(snap.p1OptionsCopy.selectedSlot + 1) + ")", 2.0f);
+                } else {
+                    UI::ShowToast("1P 녹화 완료 및 저장됨", 2.0f);
+                }
+                return 1;
+            }
+            if (vk == Config::GetHotkey(HotkeyTarget::GuardToggle)) {
+                TrainingController::ToggleGuardEnabled();
+                auto snap = TrainingController::GetHudSnapshot();
+                UI::ShowToast(snap.guardEnabled ? "가드 제어: ON" : "가드 제어: OFF", 1.8f);
+                return 1;
+            }
+            if (vk == Config::GetHotkey(HotkeyTarget::Control2P)) {
+                TrainingController::ToggleControl2POnly();
+                auto snap = TrainingController::GetHudSnapshot();
+                UI::ShowToast(snap.p1State == P1ControlState::Control2POnly ? "2P 단독 조작: ON" : "2P 단독 조작: OFF", 1.8f);
+                return 1;
+            }
+            if (vk == Config::GetHotkey(HotkeyTarget::HudToggle)) {
+                Config::ToggleHudOverlay();
+                UI::ShowToast(Config::GetShowHudOverlay() ? "상태 HUD 표시: ON" : "상태 HUD 표시: OFF", 1.5f);
+                return 1;
+            }
         }
     }
 
     // 3. ImGui 입력 및 내장 한글 오토마타 처리
     if (s_ShowMenu) {
-        // OS IME 컨텍스트 분리 유지 (항상 깨끗한 WM_KEYDOWN / WM_CHAR 보장)
         if (ImmGetContext(hWnd) != nullptr) {
             ImmAssociateContext(hWnd, nullptr);
         }
 
-        // 마우스 클릭 시 현재 조합 중인 한글 음절 확정
         if (uMsg == WM_LBUTTONDOWN || uMsg == WM_RBUTTONDOWN || uMsg == WM_MBUTTONDOWN) {
             UI::ResetHangulState();
         }
 
-        // 키보드 다운 이벤트 처리 (한/영 전환, 조합 중 백스페이스, 커서 이동 키 등)
         if (uMsg == WM_KEYDOWN || uMsg == WM_SYSKEYDOWN) {
             bool isRepeat = (lParam & 0x40000000) != 0;
             DWORD realVk = (wParam == VK_PROCESSKEY) ? ImmGetVirtualKey(hWnd) : (DWORD)wParam;
 
-            // 한/영 키 (VK_HANGUL, 우측 Alt, Shift+Space) 감지
             bool isHangulToggle = (realVk == VK_HANGUL) ||
                                   (realVk == VK_RMENU) ||
                                   (realVk == VK_MENU && (HIWORD(lParam) & KF_EXTENDED)) ||
@@ -131,13 +169,11 @@ LRESULT CALLBACK DX11Hook::HookedWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LP
                 return 1;
             }
 
-            // 한글 조합 중 백스페이스 입력 시 자모 단위로 복원
             if (realVk == VK_BACK && UI::IsKoreanMode() && UI::IsHangulComposing()) {
                 UI::OnHangulBackspace();
                 return 1;
             }
 
-            // 방향키, 엔터, 탭, 홈/엔드, 삭제 등 입력 시 현재 조합 중인 한글 확정
             if (realVk == VK_LEFT || realVk == VK_RIGHT || realVk == VK_UP || realVk == VK_DOWN ||
                 realVk == VK_HOME || realVk == VK_END || realVk == VK_DELETE ||
                 realVk == VK_RETURN || realVk == VK_TAB || realVk == VK_ESCAPE ||
@@ -145,7 +181,6 @@ LRESULT CALLBACK DX11Hook::HookedWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LP
                 UI::ResetHangulState();
             }
 
-            // 만약 OS IME가 첫 키를 VK_PROCESSKEY로 가로챈 경우에도 즉시 복원하여 내장 오토마타로 전달
             if (wParam == VK_PROCESSKEY && realVk >= 'A' && realVk <= 'Z' &&
                 (GetKeyState(VK_CONTROL) & 0x8000) == 0 && (GetKeyState(VK_MENU) & 0x8000) == 0) {
                 bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
@@ -159,7 +194,6 @@ LRESULT CALLBACK DX11Hook::HookedWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LP
             }
         }
 
-        // 문자 입력(WM_CHAR) 시 한글 모드면 내장 두벌식 오토마타로 실시간 조합
         if (uMsg == WM_CHAR) {
             if ((GetKeyState(VK_CONTROL) & 0x8000) == 0 && (GetKeyState(VK_MENU) & 0x8000) == 0) {
                 if (UI::IsKoreanMode() && ((wParam >= 'a' && wParam <= 'z') || (wParam >= 'A' && wParam <= 'Z'))) {
@@ -169,13 +203,11 @@ LRESULT CALLBACK DX11Hook::HookedWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LP
                     UI::OnHangulChar(ch);
                     return 1;
                 } else if (wParam >= 0x20) {
-                    // 공백, 숫자, 특수문자 입력 시 기존 한글 조합을 확정하고 그대로 뒤이어 입력
                     UI::ResetHangulState();
                 }
             }
         }
 
-        // 잔여 IME 메시지 차단
         if (uMsg == WM_IME_COMPOSITION || uMsg == WM_IME_STARTCOMPOSITION ||
             uMsg == WM_IME_ENDCOMPOSITION || uMsg == WM_IME_CHAR) {
             return 1;
@@ -184,7 +216,6 @@ LRESULT CALLBACK DX11Hook::HookedWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LP
         ImGui_ImplWin32_WndProcHandler(hWnd, uMsg, wParam, lParam);
 
         ImGuiIO& io = ImGui::GetIO();
-        // 메뉴가 켜져 있을 때 ImGui 위젯 위에서 마우스 클릭이나 키보드 입력 시 게임 전달 차단
         if (io.WantCaptureMouse && (uMsg >= WM_MOUSEFIRST && uMsg <= WM_MOUSELAST)) {
             return 1;
         }
@@ -205,22 +236,32 @@ HRESULT WINAPI DX11Hook::HookedPresent(IDXGISwapChain* pSwapChain, UINT SyncInte
 
     static bool s_WasInPractice = false;
     bool inPractice = GameMemory::IsPracticeMode();
+    if (inPractice && !BattleEngine::IsHooked()) {
+        BattleEngine::TryLazyInitialize();
+    }
+    if (inPractice) {
+        BattleEngine::PollPresentResetEvent();
+    }
     if (s_WasInPractice && !inPractice) {
-        // 프랙티스 모드 종료 시 오버레이 및 키 바인딩 대기를 즉시 닫아 다른 모드 간섭 원천 차단
         s_ShowMenu = false;
-        s_WaitingForHotkey = false;
+        s_WaitingTarget = HotkeyTarget::None;
     }
     s_WasInPractice = inPractice;
 
-    if (s_ShowMenu && s_RenderTargetView) {
+    bool showHud = inPractice && Config::GetShowHudOverlay();
+    if ((s_ShowMenu || showHud) && s_RenderTargetView) {
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
 
         ImGui::GetIO().MouseDrawCursor = s_ShowMenu;
 
-        // UI 메인 렌더링 호출
-        UI::Render();
+        if (s_ShowMenu) {
+            UI::Render();
+        }
+        if (showHud) {
+            TrainingUI::RenderStatusOverlay(s_ShowMenu);
+        }
 
         ImGui::Render();
         s_Context->OMSetRenderTargets(1, &s_RenderTargetView, NULL);
@@ -240,11 +281,11 @@ HRESULT WINAPI DX11Hook::HookedResizeBuffers(IDXGISwapChain* pSwapChain, UINT Bu
 }
 
 bool DX11Hook::Initialize() {
-    if (MH_Initialize() != MH_OK) {
+    MH_STATUS mhInit = MH_Initialize();
+    if (mhInit != MH_OK && mhInit != MH_ERROR_ALREADY_INITIALIZED) {
         return false;
     }
 
-    // 더미 윈도우 및 더미 SwapChain 생성으로 VTable 주소 구하기
     WNDCLASSEXW wc = { sizeof(WNDCLASSEXW), CS_CLASSDC, DefWindowProcW, 0L, 0L, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"GGSTDummyDX", NULL };
     RegisterClassExW(&wc);
     HWND dummyHwnd = CreateWindowExW(0, wc.lpszClassName, L"GGSTDummyDX", WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, NULL, NULL, wc.hInstance, NULL);
@@ -292,7 +333,8 @@ bool DX11Hook::Initialize() {
     MH_CreateHook(presentAddr, &HookedPresent, reinterpret_cast<void**>(&s_OriginalPresent));
     MH_CreateHook(resizeBuffersAddr, &HookedResizeBuffers, reinterpret_cast<void**>(&s_OriginalResizeBuffers));
 
-    MH_EnableHook(MH_ALL_HOOKS);
+    MH_EnableHook(presentAddr);
+    MH_EnableHook(resizeBuffersAddr);
 
     dummySwapChain->Release();
     dummyContext->Release();
@@ -311,9 +353,12 @@ void DX11Hook::Shutdown() {
         SetWindowLongPtr(s_Hwnd, GWLP_WNDPROC, (LONG_PTR)s_OriginalWndProc);
     }
 
-    ImGui_ImplDX11_Shutdown();
-    ImGui_ImplWin32_Shutdown();
-    ImGui::DestroyContext();
+    if (s_Initialized) {
+        ImGui_ImplDX11_Shutdown();
+        ImGui_ImplWin32_Shutdown();
+        ImGui::DestroyContext();
+        s_Initialized = false;
+    }
 
     CleanupRenderTarget();
 

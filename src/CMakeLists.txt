@@ -19,10 +19,13 @@ include_directories(
 set(SOURCES
     main.cpp
     game/game_memory.cpp
+    game/battle_engine.cpp
     core/config.cpp
     core/recording_data.cpp
+    core/training_controller.cpp
     core/dx11_hook.cpp
     ui/ui.cpp
+    ui/training_ui.cpp
 
     # ImGui
     vendor/imgui/imgui.cpp

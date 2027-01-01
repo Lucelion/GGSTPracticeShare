@@ -1,5 +1,6 @@
 #pragma once
 
+#include "config.h"
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi.h>
@@ -14,9 +15,10 @@ public:
     static bool IsMenuVisible() { return s_ShowMenu; }
     static void SetMenuVisible(bool visible) { s_ShowMenu = visible; }
 
-    static bool IsWaitingForHotkey() { return s_WaitingForHotkey; }
-    static void StartWaitingForHotkey() { s_WaitingForHotkey = true; }
-    static void CancelWaitingForHotkey() { s_WaitingForHotkey = false; }
+    static bool IsWaitingForHotkey() { return s_WaitingTarget != HotkeyTarget::None; }
+    static HotkeyTarget GetWaitingHotkeyTarget() { return s_WaitingTarget; }
+    static void StartWaitingForHotkey(HotkeyTarget target = HotkeyTarget::MenuToggle) { s_WaitingTarget = target; }
+    static void CancelWaitingForHotkey() { s_WaitingTarget = HotkeyTarget::None; }
 
     static HWND GetGameWindow() { return s_Hwnd; }
 
@@ -31,7 +33,7 @@ private:
 
     static bool s_Initialized;
     static bool s_ShowMenu;
-    static bool s_WaitingForHotkey;
+    static HotkeyTarget s_WaitingTarget;
     static HWND s_Hwnd;
     static WNDPROC s_OriginalWndProc;
 

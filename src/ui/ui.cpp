@@ -1,4 +1,6 @@
 #include "ui.h"
+#include "training_ui.h"
+#include "../core/training_controller.h"
 #include "../game/game_memory.h"
 #include "../core/config.h"
 #include "../core/dx11_hook.h"
@@ -393,6 +395,23 @@ void UI::ShowToast(const std::string& msg, float durationSec) {
     s_ToastTimer = durationSec;
 }
 
+void UI::AddToLibrary(RecordingItem item) {
+    if (item.id.empty()) {
+        item.id = std::to_string(GetTickCount64());
+    }
+    if (item.createdAt.empty()) {
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d",
+                 st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+        item.createdAt = buf;
+    }
+    s_Library.push_back(std::move(item));
+    SortLibrary(1, true);
+    RecordingManager::SaveRecordingLibrary(s_Library);
+}
+
 void UI::SortLibrary(int columnIdx, bool ascending) {
     std::stable_sort(s_Library.begin(), s_Library.end(), [columnIdx, ascending](const RecordingItem& a, const RecordingItem& b) {
         int cmp = 0;
@@ -586,7 +605,7 @@ void UI::RenderHeader() {
     bool isPractice = GameMemory::IsPracticeMode();
 
     ImGui::BeginGroup();
-    ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.4f, 1.0f), "[GGST] 프랙티스 녹화 공유기 (만든이 : 남양주빌런)");
+    ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.4f, 1.0f), "[GGST] 2P 녹화 공유 & 보관함");
     ImGui::SameLine();
 
     // 프랙티스 모드 상태 배지
@@ -596,12 +615,10 @@ void UI::RenderHeader() {
         ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "[프랙티스 아님 (안전 잠금)]");
     }
 
-    ImGui::TextColored(ImVec4(0.65f, 0.85f, 1.0f, 1.0f), "제미나이4 아르곤(Gemini 4 Argon)을 활용해 만든 모드입니다.");
-    ImGui::SameLine();
     if (isPractice) {
-        ImGui::TextDisabled("| 창 모서리와 표 구분선을 마우스로 드래그해 크기를 조절할 수 있습니다.");
+        ImGui::TextDisabled("창 모서리와 표 구분선을 마우스로 드래그해 크기를 조절할 수 있습니다.");
     } else {
-        ImGui::TextDisabled("| 프랙티스(Training) 모드 진입 시 슬롯 읽기/주입 기능이 활성화됩니다.");
+        ImGui::TextDisabled("프랙티스(Training) 모드 진입 시 슬롯 읽기/주입 기능이 활성화됩니다.");
     }
     ImGui::EndGroup();
 
@@ -687,13 +704,6 @@ void UI::RenderHeader() {
             ToggleKoreanMode();
         }
         ImGui::PopStyleColor(2);
-    }
-
-    // 토스트 알림 렌더링
-    if (s_ToastTimer > 0.0f) {
-        ImGui::SameLine();
-        ImGui::TextColored(ImVec4(1.0f, 0.9f, 0.3f, 1.0f), "[알림] %s", s_ToastMessage.c_str());
-        s_ToastTimer -= ImGui::GetIO().DeltaTime;
     }
 
     ImGui::Separator();
@@ -1953,14 +1963,51 @@ void UI::RenderBottomSection() {
 
 void UI::Render() {
     // 창 최소/최대 크기 제한 설정 및 자유로운 마우스 리사이즈 허용
-    ImGui::SetNextWindowSizeConstraints(ImVec2(860, 520), ImVec2(1920, 1080));
-    ImGui::SetNextWindowSize(ImVec2(1080, 740), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(900, 560), ImVec2(1920, 1080));
+    ImGui::SetNextWindowSize(ImVec2(1120, 780), ImGuiCond_FirstUseEver);
 
-    if (ImGui::Begin("GGST 프랙티스 녹화 공유기 (만든이 : 남양주빌런) - 제미나이4 아르곤 활용 제작###MainWindow", NULL,
+    if (ImGui::Begin("GGST 프랙티스 통합 툴 (가드 제어 · 1P녹화/2P조작 · 녹화 공유)###MainWindow", NULL,
                      ImGuiWindowFlags_NoCollapse)) {
-        RenderHeader();
-        RenderSlots();
-        RenderBottomSection();
+        {
+            std::string pendingToast = TrainingController::ConsumePendingToast();
+            if (!pendingToast.empty()) {
+                ShowToast(pendingToast, 2.5f);
+            }
+        }
+        if (s_ToastTimer > 0.0f) {
+            ImGui::TextColored(ImVec4(1.0f, 0.9f, 0.3f, 1.0f), "[알림] %s", s_ToastMessage.c_str());
+            s_ToastTimer -= ImGui::GetIO().DeltaTime;
+            ImGui::Separator();
+        }
+        if (ImGui::BeginTabBar("MainModeTabs", ImGuiTabBarFlags_None)) {
+            if (ImGui::BeginTabItem("가드 제어 / 역가드###TabGuard")) {
+                ImGui::Spacing();
+                TrainingUI::RenderGuardTab();
+                ImGui::EndTabItem();
+            }
+
+            if (ImGui::BeginTabItem("1P 녹화 · 2P 조작###TabP1Control")) {
+                ImGui::Spacing();
+                TrainingUI::RenderP1ControlTab();
+                ImGui::EndTabItem();
+            }
+
+            if (ImGui::BeginTabItem("2P 녹화 공유 & 보관함###TabShare")) {
+                ImGui::Spacing();
+                RenderHeader();
+                RenderSlots();
+                RenderBottomSection();
+                ImGui::EndTabItem();
+            }
+
+            if (ImGui::BeginTabItem("오버레이 · 단축키 · 진단###TabSettings")) {
+                ImGui::Spacing();
+                TrainingUI::RenderOverlaySettingsTab();
+                ImGui::EndTabItem();
+            }
+
+            ImGui::EndTabBar();
+        }
 
         RenderConfirmModal();
         RenderConfirmSetModal();

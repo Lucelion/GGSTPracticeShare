@@ -44,6 +44,12 @@ public:
 
     // 상태 알림 메시지
     static void ShowToast(const std::string& msg, float durationSec = 3.0f);
+    static const std::vector<RecordingItem>& GetLibrary() { return s_Library; }
+    static void AddToLibrary(RecordingItem item);
+
+    // 한글 입력이 적용된 ImGui InputText 래퍼 (TrainingUI 공용)
+    static bool InputTextKorean(const char* label, char* buf, size_t bufSize, ImGuiInputTextFlags flags = 0);
+    static bool InputTextWithHintKorean(const char* label, const char* hint, char* buf, size_t bufSize, ImGuiInputTextFlags flags = 0);
 
     // 내장 한글 오토마타(두벌식) 제어 인터페이스
     static bool IsKoreanMode() { return s_KoreanMode; }
@@ -69,9 +75,6 @@ private:
     static bool ApplySetToGameSlots(const RecordingSet& set);
     static void OpenSetModalFromCurrentGameSlots();
 
-    // 한글 입력이 적용된 ImGui InputText 래퍼
-    static bool InputTextKorean(const char* label, char* buf, size_t bufSize, ImGuiInputTextFlags flags = 0);
-    static bool InputTextWithHintKorean(const char* label, const char* hint, char* buf, size_t bufSize, ImGuiInputTextFlags flags = 0);
     static int HangulInputTextCallback(ImGuiInputTextCallbackData* data);
 
     static bool s_ShowLibrary;
